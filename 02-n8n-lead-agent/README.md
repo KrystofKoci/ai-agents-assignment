@@ -1,0 +1,91 @@
+# Task 2: n8n agent with a database
+
+`lead_agent_workflow.json` is an n8n workflow with an **AI Agent** that answers questions about sales leads stored in **PostgreSQL** and can add and update records. The LLM is a local Ollama model.
+
+Built and tested on **n8n 2.48.6**.
+
+## What is in the workflow
+
+```
+When chat message received ─────────────────────────┐
+                                                     ├─► Lead Agent ─► Called via webhook? ─► Respond to Webhook
+Webhook ─► Has question? ─► Normalize webhook input ─┘        │
+                 └─► Respond 400                               │
+                                                               ├── Ollama Chat Model   (qwen2.5:7b)
+                                                               ├── Conversation Memory (per session)
+                                                               └── Tools (PostgreSQL)
+                                                                     query_leads_database   SELECT, read-only role
+                                                                     add_company            INSERT
+                                                                     add_lead               INSERT
+                                                                     update_lead_status     UPDATE
+```
+
+| Tool | What the LLM supplies | Database role |
+|------|-----------------------|---------------|
+| `query_leads_database` | a whole SELECT statement | `leads_reader` (can only read) |
+| `add_company` | name, industry, city, country, website | `leads_writer` |
+| `add_lead` | company id, contact name, e-mail, source, interest, notes | `leads_writer` |
+| `update_lead_status` | lead id, new status | `leads_writer` |
+
+The write tools use fixed SQL with bind parameters (`$1`, `$2`, ...), so the LLM supplies values only. Invalid values are rejected by the table's CHECK constraints, and the error text goes back to the agent.
+
+## Database
+
+`db/init/` is mounted into the PostgreSQL container and runs once, on the first start:
+
+- `01_schema_and_seed.sql`: tables `companies`, `leads`, `activities` with 12 companies, 14 leads and 23 activities (fictional).
+- `02_roles.sh`: creates `leads_reader` and `leads_writer` with the passwords from `.env`.
+
+To reset the data: `docker compose down`, `docker volume rm ai-agents-assignment_leads_pg_data`, `docker compose up -d`.
+
+## Setup
+
+Start the stack first (see the [root README](../README.md)), then open <http://localhost:5678> and create the n8n owner account.
+
+**1. Create three credentials** (*Credentials → Create credential*). Use exactly these names. In testing, n8n's CLI import linked credentials with matching names to the nodes automatically; step 3 covers the case where the UI import does not.
+
+| Name | Type | Settings |
+|------|------|----------|
+| `Ollama (local)` | Ollama | Base URL `http://ollama:11434` |
+| `Leads DB (read-only)` | Postgres | Host `postgres`, Database `leads`, User `leads_reader`, Password = `LEADS_READER_PASSWORD` from `.env`, Port `5432`, SSL `Disable` |
+| `Leads DB (writer)` | Postgres | same, but User `leads_writer` and Password = `LEADS_WRITER_PASSWORD` |
+
+**2. Import the workflow.** Create a new workflow, open the `⋯` menu, choose *Import from file* and select `lead_agent_workflow.json`.
+
+**3. Check the credentials.** If a node shows a credential warning, open it and pick the credential from the list: *Ollama Chat Model* → `Ollama (local)`, *query_leads_database* → `Leads DB (read-only)`, the other three tools → `Leads DB (writer)`.
+
+**4. Publish (activate) the workflow**, so the webhook and the hosted chat get their production URLs.
+
+## Use
+
+**Chat in the editor:** click *Open chat* at the bottom of the canvas.
+
+**Hosted chat page:** open the *When chat message received* node and copy its *Chat URL*.
+
+**Webhook:**
+
+```powershell
+Invoke-RestMethod -Method Post -Uri http://localhost:5678/webhook/lead-agent `
+  -ContentType "application/json" `
+  -Body '{"question": "Which leads are in status meeting, and at which companies?", "sessionId": "demo"}'
+```
+
+```json
+{ "answer": "...", "sessionId": "demo" }
+```
+
+`sessionId` is optional. Requests with the same `sessionId` share conversation memory. A request without a non-empty `question` gets HTTP 400.
+
+### Questions to try
+
+- How many leads do we have in each status?
+- Which companies have a Google rating below 4.2, and do we have a lead there?
+- Show the activity history for Harbour Lane Plumbing.
+- Add a lead: Tom Reid at Sunnyside Auto Repair, tom@sunnysideauto.example.com, came from a referral, interested in a website redesign.
+- Sean Gallagher replied to my e-mail, update his status.
+
+## Notes
+
+- The chat trigger is set to *public* so the hosted chat page works. Port 5678 is published on `127.0.0.1` only. Before exposing n8n to a network, turn on authentication in the chat trigger and the webhook.
+- If you change `OLLAMA_MODEL` in `.env`, select the same model in the *Ollama Chat Model* node.
+- Conversation memory is kept in n8n's process memory and is lost when n8n restarts.

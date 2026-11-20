@@ -1,0 +1,4 @@
+# Everything for tasks 1 and 3 plus the test runner.
+-r 01-python-tool-calling/requirements.txt
+-r 03-langgraph-mcp-agent/requirements.txt
+pytest>=8

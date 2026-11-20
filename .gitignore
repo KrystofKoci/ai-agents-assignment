@@ -1,0 +1,20 @@
+# secrets
+.env
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# generated at runtime
+03-langgraph-mcp-agent/data/leads.db
+03-langgraph-mcp-agent/workspace/*
+!03-langgraph-mcp-agent/workspace/.gitkeep
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
