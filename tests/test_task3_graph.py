@@ -5,14 +5,14 @@ import json
 
 import pytest
 from langchain_core.messages import HumanMessage, ToolMessage
-from langchain_ollama import ChatOllama
+from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.memory import InMemorySaver
 
 from agent import config
 from agent.graph import REVIEW_FEEDBACK_PREFIX, build_graph, final_answer, message_text
 from agent.mcp_tools import mcp_tools
 from data.init_db import init_db
-from fake_ollama import FakeOllama, text, tool_call
+from fake_openai import FakeOpenAI, text, tool_call
 
 WON_SQL = "SELECT COUNT(*) AS n FROM leads WHERE status = 'won'"
 
@@ -24,20 +24,30 @@ def isolated_data(tmp_path, monkeypatch):
     init_db(config.LEADS_DB_PATH)
 
 
+def _structured_output_fields(request):
+    """Property names of the JSON schema the LLM was asked to answer in (structured output)."""
+    response_format = request.get("response_format") or {}
+    return response_format.get("json_schema", {}).get("schema", {}).get("properties", {})
+
+
 def is_router(request):
-    return "route" in (request.get("format") or {}).get("properties", {})
+    return "route" in _structured_output_fields(request)
 
 
 def is_reviewer(request):
-    return "approved" in (request.get("format") or {}).get("properties", {})
+    return "approved" in _structured_output_fields(request)
+
+
+def fake_llm(fake):
+    return ChatOpenAI(model="fake", api_key="fake", base_url=fake.url, temperature=0, max_retries=0)
 
 
 def run_turns(model, *questions):
     """Run the questions as one conversation; return (final state values, requests seen by the LLM)."""
 
     async def conversation():
-        with FakeOllama(model) as fake:
-            llm = ChatOllama(model="fake", base_url=fake.url, temperature=0)
+        with FakeOpenAI(model) as fake:
+            llm = fake_llm(fake)
             async with mcp_tools() as tools:
                 graph = build_graph(llm, tools, checkpointer=InMemorySaver())
                 run_config = {"configurable": {"thread_id": "test"}}
@@ -50,8 +60,8 @@ def run_turns(model, *questions):
 
 def node_trace(model, question):
     async def trace():
-        with FakeOllama(model) as fake:
-            llm = ChatOllama(model="fake", base_url=fake.url, temperature=0)
+        with FakeOpenAI(model) as fake:
+            llm = fake_llm(fake)
             async with mcp_tools() as tools:
                 graph = build_graph(llm, tools)
                 return [

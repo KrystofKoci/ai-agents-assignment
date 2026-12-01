@@ -1,11 +1,12 @@
 """Task 3 - command-line chat with the LangGraph + MCP lead assistant.
 
 Usage:
-    python main.py                               # interactive chat
-    python main.py "How many leads are won?"     # one question, then exit
-    python main.py --quiet "..."                 # hide the step-by-step trace
+    uv run main.py                               # interactive chat
+    uv run main.py "How many leads are won?"     # one question, then exit
+    uv run main.py --quiet "..."                 # hide the step-by-step trace
 
-Requires a running Ollama server with the configured model (see README.md).
+The model is configured in .env (see .env.example): a local Ollama through its
+OpenAI-compatible endpoint, or OpenAI.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ import sys
 import uuid
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
-from langchain_ollama import ChatOllama
+from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.memory import InMemorySaver
 
 from agent import config
@@ -67,11 +68,11 @@ async def run(question: str | None, trace: bool) -> int:
     if init_db(config.LEADS_DB_PATH):
         print(f"Created demo database at {config.LEADS_DB_PATH}")
 
-    llm = ChatOllama(
-        model=config.OLLAMA_MODEL,
-        base_url=config.OLLAMA_HOST,
+    llm = ChatOpenAI(
+        model=config.OPENAI_MODEL,
+        api_key=config.OPENAI_API_KEY,
+        base_url=config.OPENAI_BASE_URL,
         temperature=0,
-        num_ctx=config.OLLAMA_NUM_CTX,
     )
 
     async with mcp_tools() as tools:
@@ -83,7 +84,7 @@ async def run(question: str | None, trace: bool) -> int:
             print(await answer(graph, question, thread_id, trace))
             return 0
 
-        print(f"Lead assistant ({config.OLLAMA_MODEL}, {len(tools)} MCP tools). Empty line or 'exit' to quit.")
+        print(f"Lead assistant ({config.OPENAI_MODEL}, {len(tools)} MCP tools). Empty line or 'exit' to quit.")
         while True:
             try:
                 user_input = input("\nYou: ").strip()
@@ -113,10 +114,13 @@ def main() -> int:
         while isinstance(root, BaseExceptionGroup) and root.exceptions:
             root = root.exceptions[0]
         print(f"Error: {root}", file=sys.stderr)
-        if "connect" in str(root).lower():
-            print(f"Is Ollama running at {config.OLLAMA_HOST}?", file=sys.stderr)
-        elif "not found" in str(root).lower():
-            print(f"Is the model pulled?  ollama pull {config.OLLAMA_MODEL}", file=sys.stderr)
+        message = str(root).lower()
+        if "api_key" in message or "credentials" in message:
+            print("Copy .env.example to .env and fill it in.", file=sys.stderr)
+        elif "connect" in message:
+            print(f"Is the API at {config.OPENAI_BASE_URL or 'api.openai.com'} reachable?", file=sys.stderr)
+        elif "not found" in message:
+            print(f"Is the model available?  For Ollama: ollama pull {config.OPENAI_MODEL}", file=sys.stderr)
         return 1
 
 

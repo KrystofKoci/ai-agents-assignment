@@ -1,0 +1,20 @@
+[project]
+name = "langgraph-mcp-agent"
+version = "0.1.0"
+description = "Task 3: LangGraph custom-workflow agent whose tools are served by an MCP server"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "langgraph>=1.2,<2",
+    "langchain-core>=1.8,<2",
+    "langchain-openai>=1.0,<2",
+    "fastmcp>=4.1,<5",
+    "httpx>=0.28,<1",
+    "pydantic>=2.11,<3",
+    "python-dotenv>=1.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+]

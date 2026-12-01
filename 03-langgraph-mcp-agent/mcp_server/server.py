@@ -1,4 +1,4 @@
-"""MCP server exposing the agent's tools over stdio.
+"""MCP server (FastMCP 4) exposing the agent's tools over stdio.
 
 The tools are plain MCP tools, not LangChain tools, so any MCP client can use
 them: the LangGraph agent in this folder, Claude Desktop, an IDE, n8n's MCP
@@ -12,7 +12,7 @@ Tools:
     list_files / read_file / write_file   file access limited to one workspace folder
 
 Run standalone (for MCP Inspector or another client):
-    python mcp_server/server.py
+    uv run mcp_server/server.py
 
 Configuration (environment variables):
     LEADS_DB_PATH    SQLite file, default ../data/leads.db
@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import httpx
-from mcp.server.fastmcp import FastMCP
+from fastmcp import FastMCP
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DB_PATH = Path(os.environ.get("LEADS_DB_PATH", BASE_DIR / "data" / "leads.db")).resolve()
@@ -43,7 +43,6 @@ WIKIPEDIA_USER_AGENT = "ai-agents-assignment/1.0 (course project; MCP demo serve
 
 mcp = FastMCP(
     "lead-tools",
-    log_level="WARNING",  # stderr stays quiet unless something goes wrong
     instructions=(
         "Tools for a sales-lead assistant: a read-only SQL database of companies, leads "
         "and activities, a calculator, Wikipedia summaries and a sandboxed file workspace."
@@ -287,4 +286,4 @@ def write_file(filename: str, content: str) -> str:
 
 
 if __name__ == "__main__":
-    mcp.run()  # stdio transport
+    mcp.run(show_banner=False)  # stdio transport

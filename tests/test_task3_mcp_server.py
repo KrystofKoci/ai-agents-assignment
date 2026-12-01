@@ -1,13 +1,14 @@
-"""Task 3: the MCP server, exercised through a real MCP stdio session."""
+"""Task 3: the MCP server, exercised through a real MCP stdio session (FastMCP client)."""
 
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 
 import pytest
-from mcp import ClientSession, StdioServerParameters
-from mcp.client.stdio import get_default_environment, stdio_client
+from fastmcp import Client
+from fastmcp.client.transports import StdioTransport
 
 from data.init_db import init_db
 
@@ -20,19 +21,20 @@ def call(tmp_path):
     database, workspace = tmp_path / "leads.db", tmp_path / "workspace"
     init_db(database)
     (tmp_path / "secret.txt").write_text("outside the workspace")
-    parameters = StdioServerParameters(
-        command=sys.executable,
-        args=[str(SERVER)],
-        env={**get_default_environment(), "LEADS_DB_PATH": str(database), "WORKSPACE_DIR": str(workspace)},
-    )
+    environment = {
+        **os.environ,
+        "LEADS_DB_PATH": str(database),
+        "WORKSPACE_DIR": str(workspace),
+        "FASTMCP_LOG_LEVEL": "WARNING",
+    }
 
     def run(tool=None, **arguments):
         async def session_call():
-            async with stdio_client(parameters) as (read, write), ClientSession(read, write) as session:
-                await session.initialize()
+            transport = StdioTransport(command=sys.executable, args=[str(SERVER)], env=environment)
+            async with Client(transport) as client:
                 if tool is None:
-                    return sorted(t.name for t in (await session.list_tools()).tools)
-                result = await session.call_tool(tool, arguments)
+                    return sorted(t.name for t in await client.list_tools())
+                result = await client.call_tool(tool, arguments, raise_on_error=False)
                 return result.content[0].text
 
         return asyncio.run(session_call())
