@@ -1,4 +1,5 @@
 # Everything for tasks 1 and 3 plus the test runner.
--r 01-python-tool-calling/requirements.txt
+openai>=1.50,<3
+python-dotenv>=1.0
 -r 03-langgraph-mcp-agent/requirements.txt
 pytest>=8

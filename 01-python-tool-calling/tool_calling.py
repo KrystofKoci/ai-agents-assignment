@@ -1,36 +1,42 @@
 """Task 1 - call an LLM API, let it use a tool, and return the tool result to the LLM.
 
-The script talks to a local Ollama server and exposes one tool, `calculate`.
-The flow is the classic tool-calling loop:
+The script uses the OpenAI Python SDK (chat completions + tools) and exposes one
+tool, `calculate`. The flow is the classic tool-calling loop:
 
     1. Send the user's question plus the tool definition to the LLM.
-    2. If the LLM answers with tool calls, run them locally.
+    2. If the LLM answers with `tool_calls`, run them locally.
     3. Append each result as a `tool` message and call the LLM again.
     4. Stop when the LLM answers in plain text.
 
 Usage:
-    python tool_calling.py "What is 15% of 2480, plus 12 squared?"
-    python tool_calling.py            # runs the built-in example question
+    uv run tool_calling.py "What is 15% of 2480, plus 12 squared?"
+    uv run tool_calling.py            # runs the built-in example question
 
-Configuration (environment variables):
-    OLLAMA_HOST   Ollama base URL, default http://localhost:11434
-    OLLAMA_MODEL  model with tool-calling support, default qwen2.5:7b
+Configuration (.env, see .env.example):
+    OPENAI_API_KEY   API key (for Ollama any non-empty value, e.g. "ollama")
+    OPENAI_BASE_URL  optional; e.g. http://localhost:11434/v1 for a local Ollama
+    OPENAI_MODEL     model with tool-calling support, default gpt-4o
 """
 
 from __future__ import annotations
 
 import ast
+import json
 import math
 import operator
 import os
 import sys
 from typing import Any, Callable
 
-import ollama
+import openai
+from dotenv import load_dotenv
+from openai import OpenAI
 
-OLLAMA_HOST = os.environ.get("OLLAMA_HOST", "http://localhost:11434")
-OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen2.5:7b")
-MAX_TOOL_ROUNDS = 5
+# Load environment variables
+load_dotenv()
+
+MODEL = os.environ.get("OPENAI_MODEL", "gpt-4o")
+MAX_ITERATIONS = 5
 
 SYSTEM_PROMPT = (
     "You are a precise assistant. For any arithmetic, call the `calculate` tool "
@@ -38,7 +44,7 @@ SYSTEM_PROMPT = (
 )
 
 # --------------------------------------------------------------------------- #
-# The tool: a calculator that evaluates arithmetic WITHOUT eval().
+# Function implementation: a calculator that evaluates arithmetic WITHOUT eval().
 # The expression is parsed to an AST and only whitelisted nodes are evaluated,
 # so input such as "__import__('os').system(...)" is rejected, not executed.
 # --------------------------------------------------------------------------- #
@@ -108,39 +114,44 @@ def calculate(expression: str) -> str:
         return f"Error: {exc}"
 
 
-# JSON Schema description of the tool - this is what the LLM actually sees.
-CALCULATE_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "calculate",
-        "description": (
-            "Evaluate an arithmetic expression and return the exact numeric result. "
-            "Supports + - * / // % ** and parentheses, the functions sqrt, abs, round, "
-            "min, max, log, log10, sin, cos, tan and the constants pi and e."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "expression": {
-                    "type": "string",
-                    "description": "The expression to evaluate, e.g. '(2480 * 0.15) + 12 ** 2'",
-                }
-            },
-            "required": ["expression"],
-        },
-    },
-}
+# --------------------------------------------------------------------------- #
+# Define custom tools (standard OpenAI tool schema) - this is what the LLM sees.
+# --------------------------------------------------------------------------- #
 
-TOOLS: dict[str, Callable[..., str]] = {"calculate": calculate}
+tools = [
+    {
+        "type": "function",
+        "function": {
+            "name": "calculate",
+            "description": (
+                "Evaluate an arithmetic expression and return the exact numeric result. "
+                "Supports + - * / // % ** and parentheses, the functions sqrt, abs, round, "
+                "min, max, log, log10, sin, cos, tan and the constants pi and e."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "expression": {
+                        "type": "string",
+                        "description": "The expression to evaluate, e.g. '(2480 * 0.15) + 12 ** 2'",
+                    }
+                },
+                "required": ["expression"],
+            },
+        },
+    }
+]
+
+available_functions: dict[str, Callable[..., str]] = {"calculate": calculate}
 
 
 def run_tool(name: str, arguments: dict[str, Any]) -> str:
     """Dispatch one tool call requested by the LLM."""
-    tool = TOOLS.get(name)
-    if tool is None:
-        return f"Error: unknown tool '{name}'. Available tools: {', '.join(TOOLS)}"
+    function_to_call = available_functions.get(name)
+    if function_to_call is None:
+        return f"Error: unknown tool '{name}'. Available tools: {', '.join(available_functions)}"
     try:
-        return tool(**arguments)
+        return function_to_call(**arguments)
     except TypeError as exc:  # the LLM sent wrong or missing arguments
         return f"Error: invalid arguments for '{name}': {exc}"
 
@@ -149,49 +160,97 @@ def run_tool(name: str, arguments: dict[str, Any]) -> str:
 # The tool-calling loop
 # --------------------------------------------------------------------------- #
 
-def ask(question: str, client: ollama.Client | None = None, verbose: bool = True) -> str:
+def make_client() -> OpenAI:
+    """OpenAI client from .env. With OPENAI_BASE_URL it talks to any compatible API (Ollama, LM Studio...)."""
+    return OpenAI(
+        api_key=os.environ.get("OPENAI_API_KEY"),
+        base_url=os.environ.get("OPENAI_BASE_URL") or None,
+    )
+
+
+def ask(question: str, client: OpenAI | None = None, verbose: bool = True) -> str:
     """Answer `question`, letting the LLM call tools as often as it needs."""
-    client = client or ollama.Client(host=OLLAMA_HOST)
+    client = client or make_client()
     messages: list[Any] = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": question},
     ]
 
-    for _ in range(MAX_TOOL_ROUNDS):
-        response = client.chat(
-            model=OLLAMA_MODEL,
+    for _ in range(MAX_ITERATIONS):
+        response = client.chat.completions.create(
+            model=MODEL,
             messages=messages,
-            tools=[CALCULATE_TOOL],
-            options={"temperature": 0},
+            tools=tools,  # custom tools
+            tool_choice="auto",  # allow the AI to decide if a tool should be called
+            temperature=0,
         )
-        message = response.message
-        messages.append(message)  # keep the assistant turn (incl. tool calls) in the history
+        response_message = response.choices[0].message
 
-        if not message.tool_calls:
-            return message.content or ""
+        # No tool calls - we have our final answer.
+        if not response_message.tool_calls:
+            return response_message.content or ""
 
-        for call in message.tool_calls:
-            name, arguments = call.function.name, dict(call.function.arguments)
-            result = run_tool(name, arguments)
+        # Add the assistant's message with tool calls to history.
+        messages.append(
+            {
+                "role": "assistant",
+                "content": response_message.content,
+                "tool_calls": [
+                    {
+                        "id": tc.id,
+                        "type": "function",
+                        "function": {"name": tc.function.name, "arguments": tc.function.arguments},
+                    }
+                    for tc in response_message.tool_calls
+                ],
+            }
+        )
+
+        # Process ALL tool calls.
+        for tool_call in response_message.tool_calls:
+            function_name = tool_call.function.name
+            try:
+                function_args = json.loads(tool_call.function.arguments or "{}")
+            except json.JSONDecodeError as exc:
+                function_args, function_response = {}, f"Error: invalid JSON arguments: {exc}"
+            else:
+                function_response = run_tool(function_name, function_args)
             if verbose:
-                print(f"  [tool] {name}({arguments}) -> {result}")
-            # Return the tool result to the LLM.
-            messages.append({"role": "tool", "tool_name": name, "content": result})
+                print(f"  [tool] {function_name}({function_args}) -> {function_response}")
 
-    return f"Stopped: the model was still calling tools after {MAX_TOOL_ROUNDS} rounds."
+            # Add tool response to messages, so the LLM gets the result back.
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": tool_call.id,
+                    "name": function_name,
+                    "content": function_response,
+                }
+            )
+        # Continue the loop to get the next response.
+
+    return f"Stopped: the model was still calling tools after {MAX_ITERATIONS} iterations."
 
 
 def main() -> int:
     question = " ".join(sys.argv[1:]) or "What is 15% of 2480, plus 12 squared?"
+    print(f"Using model: {MODEL}" + (f" (base_url={os.environ.get('OPENAI_BASE_URL')})" if os.environ.get("OPENAI_BASE_URL") else ""))
     print(f"Question: {question}")
     try:
         answer = ask(question)
-    except ollama.ResponseError as exc:
-        print(f"Ollama returned an error: {exc.error}", file=sys.stderr)
-        print(f"Is the model pulled?  ollama pull {OLLAMA_MODEL}", file=sys.stderr)
+    except openai.AuthenticationError:
+        print("Authentication failed. Is OPENAI_API_KEY set in .env?", file=sys.stderr)
         return 1
-    except ConnectionError:
-        print(f"Cannot reach Ollama at {OLLAMA_HOST}. Is it running?", file=sys.stderr)
+    except openai.NotFoundError as exc:
+        print(f"Model not found: {exc}", file=sys.stderr)
+        print(f"For Ollama run:  ollama pull {MODEL}", file=sys.stderr)
+        return 1
+    except openai.APIConnectionError:
+        print(f"Cannot reach the API at {os.environ.get('OPENAI_BASE_URL') or 'api.openai.com'}. Is it running?", file=sys.stderr)
+        return 1
+    except openai.OpenAIError as exc:  # e.g. no OPENAI_API_KEY at all
+        print(f"OpenAI client error: {exc}", file=sys.stderr)
+        print("Copy .env.example to .env and fill it in.", file=sys.stderr)
         return 1
     print(f"Answer: {answer}")
     return 0

@@ -1,10 +1,10 @@
 # AI Agents Assignment
 
-Three solutions to a three-part AI-agents assignment. All of them run on a **local LLM (Ollama)**, so there are no API keys and no usage costs.
+Three solutions to a three-part AI-agents assignment. All of them can run on a **local LLM (Ollama)**, so no paid API key is needed; task 1 uses the OpenAI SDK and switches to OpenAI (`gpt-4o`) by changing `.env`.
 
 | # | Task | Solution | Folder |
 |---|------|----------|--------|
-| 1 | Python script that calls an LLM API, uses a tool and returns the result to the LLM | Tool-calling loop with a safe calculator | [`01-python-tool-calling/`](01-python-tool-calling/) |
+| 1 | Python script that calls an LLM API, uses a tool and returns the result to the LLM | **OpenAI SDK** tool-calling loop with a safe calculator, managed with **uv** | [`01-python-tool-calling/`](01-python-tool-calling/) |
 | 2 | No-code agent that works with a database and tools | **n8n** workflow: AI Agent + PostgreSQL tools, reachable by chat and by webhook | [`02-n8n-lead-agent/`](02-n8n-lead-agent/) |
 | 3 | Agent built with a framework, using tools | **LangGraph** custom workflow (router → agent ⇄ tools → reviewer) with tools served over **MCP** | [`03-langgraph-mcp-agent/`](03-langgraph-mcp-agent/) |
 
@@ -13,7 +13,7 @@ Tasks 2 and 3 share one theme: an assistant for a freelancer's **sales leads** (
 ## Requirements
 
 - Docker Desktop (Ollama, PostgreSQL and n8n run in containers)
-- Python 3.11+ for tasks 1 and 3 (developed and tested on 3.13)
+- Python 3.11+ for tasks 1 and 3 (developed and tested on 3.13); [uv](https://docs.astral.sh/uv/) for task 1
 - About 6 GB of free RAM and 5 GB of disk for the default model, `qwen2.5:7b`
 
 > **Speed:** Without GPU passthrough (this compose file does not configure any), Ollama in Docker runs on the CPU, and a 7B model may need tens of seconds per answer. Either set `OLLAMA_MODEL=qwen2.5:3b` in `.env`, or install Ollama natively (it supports more GPUs), remove the `ollama` services from the compose file and use `http://host.docker.internal:11434` as the Ollama URL in n8n.
@@ -29,7 +29,7 @@ notepad .env
 docker compose up -d
 docker compose logs -f ollama-pull    # wait until it prints "success"
 
-# 3. Python environment for tasks 1 and 3
+# 3. Python environment for task 3 and the tests
 python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
@@ -38,8 +38,12 @@ pip install -r requirements.txt
 Then:
 
 ```powershell
-# Task 1
-python 01-python-tool-calling\tool_calling.py "What is 15% of 2480, plus 12 squared?"
+# Task 1 (uv project with its own .env - see 01-python-tool-calling/README.md)
+cd 01-python-tool-calling
+Copy-Item .env.example .env       # defaults to the local Ollama; or put an OpenAI key + gpt-4o there
+uv sync
+uv run tool_calling.py "What is 15% of 2480, plus 12 squared?"
+cd ..
 
 # Task 3
 cd 03-langgraph-mcp-agent
@@ -57,7 +61,9 @@ On macOS/Linux use `cp`, `source .venv/bin/activate` and forward slashes.
 ├── docker-compose.yml             Ollama + PostgreSQL + n8n
 ├── .env.example                   configuration template (copy to .env)
 ├── 01-python-tool-calling/
-│   └── tool_calling.py            task 1
+│   ├── tool_calling.py            task 1
+│   ├── pyproject.toml, uv.lock    uv project (openai, python-dotenv)
+│   └── .env.example               OPENAI_API_KEY / OPENAI_BASE_URL / OPENAI_MODEL
 ├── 02-n8n-lead-agent/
 │   ├── lead_agent_workflow.json   task 2: the n8n workflow definition
 │   └── db/init/                   PostgreSQL schema, demo data, least-privilege roles
@@ -76,23 +82,23 @@ On macOS/Linux use `cp`, `source .venv/bin/activate` and forward slashes.
 python -m pytest
 ```
 
-The tests need neither Ollama nor Docker. A small fake Ollama server (`tests/fake_ollama.py`) plays the model with scripted replies, so the tests check the real code paths deterministically: the tool-calling loop, the MCP server over a real stdio session, and every route through the LangGraph workflow.
+The tests need neither an API key, nor Ollama, nor Docker. Small fake servers (`tests/fake_openai.py` for task 1, `tests/fake_ollama.py` for task 3) play the model with scripted replies, so the tests check the real code paths deterministically: the tool-calling loop, the MCP server over a real stdio session, and every route through the LangGraph workflow.
 
 ## What was verified, and how
 
 | Area | Status |
 |------|--------|
-| Task 1 loop, calculator safety | Automated tests against the fake Ollama server |
+| Task 1 loop, calculator safety | Automated tests against the fake OpenAI server |
 | Task 3 MCP server (SQL, read-only guard, file sandbox, calculator) | Automated tests over a real MCP stdio session |
 | Task 3 graph (routing, tool loop cap, reviewer retry, memory) | Automated tests with real MCP tools and the fake LLM |
 | Task 3 Wikipedia tool | Automated tests with mocked HTTP only; **not run against the live Wikipedia API** |
 | Task 2 workflow | Imported and executed in a real n8n 2.48.6 with a real PostgreSQL 16 and the fake LLM: both entry points, all four tools, memory, input validation, read-only enforcement |
 | `docker-compose.yml` | Validated with `docker compose config`; **the stack itself was not started** in the development environment |
-| Behaviour with a real model | **Not tested.** The development environment had no access to Ollama models. How reliably `qwen2.5:7b` picks tools and writes SQL has to be checked on your machine. |
+| Behaviour with a real model | **Not tested.** The development environment had no access to OpenAI or Ollama models. How reliably `gpt-4o` / `qwen2.5:7b` picks tools and writes SQL has to be checked on your machine. |
 
 ## Design notes
 
-- **Local LLM.** Every component talks to Ollama. The model is configurable (`OLLAMA_MODEL`), and it must support tool calling.
+- **One API shape, any provider.** Task 1 uses the OpenAI SDK; with `OPENAI_BASE_URL` it talks to Ollama's OpenAI-compatible endpoint (or LM Studio, OpenRouter...) unchanged. Tasks 2 and 3 talk to Ollama directly (`OLLAMA_MODEL`). Every model must support tool calling.
 - **MCP instead of framework-specific tools (task 3).** The tools live in a standalone MCP server. The LangGraph agent loads them through `langchain-mcp-adapters`; any other MCP client could use the same server unchanged.
 - **Least privilege for LLM-written SQL.** In n8n the free-form SELECT tool connects as a read-only database role, and writes go through fixed, parameterised statements. In task 3 the SQLite file is opened in read-only mode. A model that hallucinates a `DELETE` is stopped by the database, not by a prompt.
 - **No `eval`.** Both calculators parse expressions into an AST and evaluate only whitelisted nodes.

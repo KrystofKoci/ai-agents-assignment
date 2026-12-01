@@ -1,10 +1,9 @@
 """Task 1: the calculator tool and the tool-calling loop."""
 
-import ollama
 import pytest
 
 import tool_calling
-from fake_ollama import FakeOllama, text, tool_call
+from fake_openai import FakeOpenAI, text, tool_call
 
 
 @pytest.mark.parametrize(
@@ -51,8 +50,8 @@ def test_tool_result_is_returned_to_the_llm():
             return text(f"The result is {last['content']}.")
         return tool_call("calculate", expression="(2480 * 0.15) + 12 ** 2")
 
-    with FakeOllama(model) as fake:
-        answer = tool_calling.ask("What is 15% of 2480, plus 12 squared?", ollama.Client(host=fake.url), verbose=False)
+    with FakeOpenAI(model) as fake:
+        answer = tool_calling.ask("What is 15% of 2480, plus 12 squared?", fake.client(), verbose=False)
 
     assert answer == "The result is 516.0."
     first, second = fake.requests
@@ -62,17 +61,18 @@ def test_tool_result_is_returned_to_the_llm():
     # 2nd call: the assistant's tool call and the tool result are sent back.
     assert [m["role"] for m in second["messages"]] == ["system", "user", "assistant", "tool"]
     assert second["messages"][2]["tool_calls"][0]["function"]["name"] == "calculate"
+    assert second["messages"][3]["tool_call_id"] == second["messages"][2]["tool_calls"][0]["id"]
     assert second["messages"][3]["content"] == "516.0"
 
 
 def test_answer_without_tool_call_is_returned_directly():
-    with FakeOllama(lambda request: text("Hello!")) as fake:
-        assert tool_calling.ask("Hi", ollama.Client(host=fake.url), verbose=False) == "Hello!"
+    with FakeOpenAI(lambda request: text("Hello!")) as fake:
+        assert tool_calling.ask("Hi", fake.client(), verbose=False) == "Hello!"
     assert len(fake.requests) == 1
 
 
 def test_loop_stops_when_the_model_never_stops_calling_tools():
-    with FakeOllama(lambda request: tool_call("calculate", expression="1 + 1")) as fake:
-        answer = tool_calling.ask("loop", ollama.Client(host=fake.url), verbose=False)
+    with FakeOpenAI(lambda request: tool_call("calculate", expression="1 + 1")) as fake:
+        answer = tool_calling.ask("loop", fake.client(), verbose=False)
     assert answer.startswith("Stopped:")
-    assert len(fake.requests) == tool_calling.MAX_TOOL_ROUNDS
+    assert len(fake.requests) == tool_calling.MAX_ITERATIONS

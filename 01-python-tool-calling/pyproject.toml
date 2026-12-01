@@ -1,0 +1,15 @@
+[project]
+name = "python-tool-calling"
+version = "0.1.0"
+description = "Task 1: call an LLM API, let it use a tool (calculator) and return the result to the LLM"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "openai>=1.50,<3",
+    "python-dotenv>=1.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+]
