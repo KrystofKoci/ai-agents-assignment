@@ -5,14 +5,14 @@ Three solutions to a three-part AI-agents assignment. All of them can run on a *
 | # | Task | Solution | Folder |
 |---|------|----------|--------|
 | 1 | Python script that calls an LLM API, uses a tool and returns the result to the LLM | **OpenAI SDK** tool-calling loop with a safe calculator, managed with **uv** | [`01-python-tool-calling/`](01-python-tool-calling/) |
-| 2 | No-code agent that works with a database and tools | **n8n** workflow: AI Agent + PostgreSQL tools, reachable by chat and by webhook | [`02-n8n-lead-agent/`](02-n8n-lead-agent/) |
+| 2 | No-code agent that works with a database and tools | **n8n** workflow: AI Agent + PostgreSQL tools + tools from an **MCP server** (MCP Client Tool), reachable by chat and by webhook | [`02-n8n-lead-agent/`](02-n8n-lead-agent/) |
 | 3 | Agent built with a framework, using tools | **LangGraph** custom workflow (router → agent ⇄ tools → reviewer) with tools served over **MCP** | [`03-langgraph-mcp-agent/`](03-langgraph-mcp-agent/) |
 
 Tasks 2 and 3 share one theme: an assistant for a freelancer's **sales leads** (companies, leads, activities). The demo data is fictional and identical in both databases.
 
 ## Requirements
 
-- Docker Desktop (Ollama, PostgreSQL and n8n run in containers)
+- Docker Desktop (Ollama, PostgreSQL, the task 2 MCP server and n8n run in containers)
 - Python 3.11+ for tasks 1 and 3 (developed and tested on 3.13); [uv](https://docs.astral.sh/uv/) for task 1
 - About 6 GB of free RAM and 5 GB of disk for the default model, `qwen2.5:7b`
 
@@ -25,7 +25,7 @@ Tasks 2 and 3 share one theme: an assistant for a freelancer's **sales leads** (
 Copy-Item .env.example .env
 notepad .env
 
-# 2. Start Ollama, PostgreSQL and n8n. The first start downloads the model (about 5 GB).
+# 2. Start Ollama, PostgreSQL, the MCP server and n8n. The first start downloads the model (about 5 GB).
 docker compose up -d
 docker compose logs -f ollama-pull    # wait until it prints "success"
 
@@ -58,7 +58,7 @@ On macOS/Linux use `cp`, `source .venv/bin/activate` and forward slashes.
 ## Repository layout
 
 ```
-├── docker-compose.yml             Ollama + PostgreSQL + n8n
+├── docker-compose.yml             Ollama + PostgreSQL + MCP server + n8n
 ├── .env.example                   configuration template (copy to .env)
 ├── 01-python-tool-calling/
 │   ├── tool_calling.py            task 1
@@ -66,6 +66,7 @@ On macOS/Linux use `cp`, `source .venv/bin/activate` and forward slashes.
 │   └── .env.example               OPENAI_API_KEY / OPENAI_BASE_URL / OPENAI_MODEL
 ├── 02-n8n-lead-agent/
 │   ├── lead_agent_workflow.json   task 2: the n8n workflow definition
+│   ├── mcp_server/                FastMCP server (calculate, wikipedia_summary), uv project + Dockerfile
 │   └── db/init/                   PostgreSQL schema, demo data, least-privilege roles
 ├── 03-langgraph-mcp-agent/
 │   ├── mcp_server/server.py       MCP server with 7 tools
@@ -92,14 +93,15 @@ The tests need neither an API key, nor Ollama, nor Docker. Small fake servers (`
 | Task 3 MCP server (SQL, read-only guard, file sandbox, calculator) | Automated tests over a real MCP stdio session |
 | Task 3 graph (routing, tool loop cap, reviewer retry, memory) | Automated tests with real MCP tools and the fake LLM |
 | Task 3 Wikipedia tool | Automated tests with mocked HTTP only; **not run against the live Wikipedia API** |
-| Task 2 workflow | Imported and executed in a real n8n 2.48.6 with a real PostgreSQL 16 and the fake LLM: both entry points, all four tools, memory, input validation, read-only enforcement |
+| Task 2 workflow | Imported, published and executed in a real n8n 2.48.6 with a real PostgreSQL 16, the real MCP server and a fake OpenAI-compatible LLM: webhook entry, SQL tool, MCP tool call and MCP tool error, input validation. The chat entry, the write tools and memory were exercised on the earlier (pre-MCP) version only |
+| Task 2 MCP server | Automated tests through a real MCP session (`uv run pytest` in `mcp_server/`), plus a call from the MCP JS SDK 1.32 that n8n bundles. Wikipedia is tested with mocked HTTP only. **The Docker image was not built** in the development environment |
 | `docker-compose.yml` | Validated with `docker compose config`; **the stack itself was not started** in the development environment |
 | Behaviour with a real model | **Not tested.** The development environment had no access to OpenAI or Ollama models. How reliably `gpt-4o` / `qwen2.5:7b` picks tools and writes SQL has to be checked on your machine. |
 
 ## Design notes
 
-- **One API shape, any provider.** Task 1 uses the OpenAI SDK; with `OPENAI_BASE_URL` it talks to Ollama's OpenAI-compatible endpoint (or LM Studio, OpenRouter...) unchanged. Tasks 2 and 3 talk to Ollama directly (`OLLAMA_MODEL`). Every model must support tool calling.
-- **MCP instead of framework-specific tools (task 3).** The tools live in a standalone MCP server. The LangGraph agent loads them through `langchain-mcp-adapters`; any other MCP client could use the same server unchanged.
+- **One API shape, any provider.** Task 1 uses the OpenAI SDK; with `OPENAI_BASE_URL` it talks to Ollama's OpenAI-compatible endpoint (or LM Studio, OpenRouter...) unchanged. Task 2 uses n8n's OpenAI Chat Model node the same way (credential base URL `http://ollama:11434/v1`). Task 3 talks to Ollama directly (`OLLAMA_MODEL`). Every model must support tool calling.
+- **MCP instead of framework-specific tools (tasks 2 and 3).** In task 2 the non-database tools live in a FastMCP server that n8n consumes through its MCP Client Tool node. In task 3 the tools live in a standalone MCP server. The LangGraph agent loads them through `langchain-mcp-adapters`; any other MCP client could use the same server unchanged.
 - **Least privilege for LLM-written SQL.** In n8n the free-form SELECT tool connects as a read-only database role, and writes go through fixed, parameterised statements. In task 3 the SQLite file is opened in read-only mode. A model that hallucinates a `DELETE` is stopped by the database, not by a prompt.
 - **No `eval`.** Both calculators parse expressions into an AST and evaluate only whitelisted nodes.
 - **No secrets in the repository.** Passwords come from `.env`, which is git-ignored.

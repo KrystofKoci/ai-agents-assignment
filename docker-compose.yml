@@ -1,4 +1,4 @@
-# Local stack for the assignment: Ollama (LLM), PostgreSQL (lead database), n8n (task 2).
+# Local stack for the assignment: Ollama (LLM), PostgreSQL (lead database), MCP helper tools and n8n (task 2).
 #
 #   cp .env.example .env      # then set the three passwords
 #   docker compose up -d
@@ -12,6 +12,9 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:${OLLAMA_PORT:-11434}:11434"
+    environment:
+      # Tool schemas plus tool results need more room than Ollama's default context window.
+      OLLAMA_CONTEXT_LENGTH: ${OLLAMA_CONTEXT_LENGTH:-8192}
     volumes:
       - ollama_data:/root/.ollama
     healthcheck:
@@ -52,12 +55,22 @@ services:
       timeout: 5s
       retries: 12
 
+  # MCP server (FastMCP, Streamable HTTP) with the agent's non-database tools.
+  # n8n reaches it at http://mcp-tools:8000/mcp through the "MCP Client Tool" node.
+  mcp-tools:
+    build: ./02-n8n-lead-agent/mcp_server
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${MCP_PORT:-8000}:8000"
+
   n8n:
     image: docker.n8n.io/n8nio/n8n:${N8N_VERSION:-2.48.6}
     restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
+      mcp-tools:
+        condition: service_started
       ollama:
         condition: service_started
     environment:
